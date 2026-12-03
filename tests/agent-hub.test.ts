@@ -129,6 +129,30 @@ describe('Parser de Claude (eventos reales de stream-json)', () => {
   it('ignora líneas que no son JSON', () => {
     assert.deepStrictEqual(new ClaudeStreamParser().parseLine('[claude-code:unrecognized_model] {}'), []);
   });
+
+  it('no cierra el turno mientras haya tareas en segundo plano y sigue con el tramo que las retoma', () => {
+    // Secuencia real de `claude -p` con un Bash run_in_background.
+    const parser = new ClaudeStreamParser();
+    const first = parseAll(parser, [
+      { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', description: 'Esperar sonda' }] },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Espero la sonda.' }] } },
+      { type: 'result', result: 'Espero la sonda.', is_error: false, usage: { input_tokens: 4, output_tokens: 10 }, total_cost_usd: 0.01 }
+    ]);
+    assert.ok(!first.some((e) => e.kind === 'turnEnd'));
+    assert.ok(first.some((e) => e.kind === 'activity' && e.label.includes('Esperar sonda')));
+
+    const second = parseAll(parser, [
+      { type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed' },
+      { type: 'system', subtype: 'background_tasks_changed', tasks: [] },
+      { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Sonda OK' } } },
+      { type: 'result', result: 'Sonda OK', is_error: false, usage: { input_tokens: 6, output_tokens: 3 }, total_cost_usd: 0.02 }
+    ]);
+    assert.strictEqual(textOf([...first, ...second]), 'Espero la sonda.\n\nSonda OK');
+    assert.strictEqual(second[second.length - 1].kind, 'turnEnd');
+    const usage = second.find((e) => e.kind === 'usage');
+    assert.ok(usage?.kind === 'usage' && usage.usage.inputTokens === 10 && Math.abs((usage.usage.costUSD ?? 0) - 0.03) < 1e-9);
+  });
 });
 
 describe('Parser de Antigravity (eventos reales de agy)', () => {
@@ -164,6 +188,14 @@ describe('Parser de Antigravity (eventos reales de agy)', () => {
     ]);
     const error = events.find((e) => e.kind === 'error');
     assert.ok(error?.kind === 'error' && error.message.includes('RunCommand'));
+  });
+
+  it('un status ERROR incluye el motivo que reporta agy (p. ej. cuota agotada)', () => {
+    const events = parseAll(new AntigravityStreamParser(), [
+      { event: 'result', result: { status: 'ERROR', response: '', error: 'Individual quota reached. Resets in 165h11m15s.' } }
+    ]);
+    const error = events.find((e) => e.kind === 'error');
+    assert.ok(error?.kind === 'error' && error.message.includes('Individual quota reached'));
   });
 
   it('separa los textos de pasos distintos y expone las herramientas', () => {

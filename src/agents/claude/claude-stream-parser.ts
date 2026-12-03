@@ -1,3 +1,4 @@
+import { TurnUsage } from '../../shared/types';
 import { AgentEvent } from '../agent-provider';
 import { StreamParser } from '../cli-process';
 import { describeToolCall } from '../tool-activity';
@@ -8,6 +9,14 @@ export class ClaudeStreamParser implements StreamParser {
   private streamedCurrentMessage = false;
   private streamedThinking = false;
   private sessionId?: string;
+  /**
+   * Tareas en segundo plano (Bash con run_in_background, subagentes, Monitor…) aún vivas.
+   * Mientras haya alguna, un `result` no cierra el turno: al terminar, la CLI inyecta la
+   * notificación y sigue sola con otro tramo que acaba en su propio `result`.
+   */
+  private backgroundTasks: string[] = [];
+  /** Cada `result` trae solo lo de su tramo; se suman para el turno completo. */
+  private usageTotal?: TurnUsage;
 
   public parseLine(line: string): AgentEvent[] {
     const trimmed = line.trim();
@@ -34,6 +43,9 @@ export class ClaudeStreamParser implements StreamParser {
         break;
       case 'rate_limit_event':
         events.push(...this.parseRateLimit(json.rate_limit_info));
+        break;
+      case 'system':
+        this.trackBackgroundTasks(json);
         break;
       case 'result':
         events.push(...this.parseResult(json));
@@ -89,6 +101,26 @@ export class ClaudeStreamParser implements StreamParser {
     return events;
   }
 
+  private trackBackgroundTasks(json: any): void {
+    if (json.subtype !== 'background_tasks_changed' || !Array.isArray(json.tasks)) return;
+    this.backgroundTasks = json.tasks.map((task: any) => String(task.description || task.task_id || 'tarea'));
+  }
+
+  private addUsage(json: any): TurnUsage {
+    const sum = (total: number | undefined, value: number | undefined) =>
+      total === undefined && value === undefined ? undefined : (total ?? 0) + (value ?? 0);
+    const total: TurnUsage = this.usageTotal ?? {};
+    this.usageTotal = {
+      inputTokens: sum(total.inputTokens, json.usage?.input_tokens),
+      outputTokens: sum(total.outputTokens, json.usage?.output_tokens),
+      thinkingTokens: sum(total.thinkingTokens, json.usage?.output_tokens_details?.thinking_tokens),
+      cacheReadTokens: sum(total.cacheReadTokens, json.usage?.cache_read_input_tokens),
+      cacheCreationTokens: sum(total.cacheCreationTokens, json.usage?.cache_creation_input_tokens),
+      costUSD: sum(total.costUSD, json.total_cost_usd)
+    };
+    return this.usageTotal;
+  }
+
   private parseRateLimit(info: any): AgentEvent[] {
     if (!info) return [];
     const windows = info.unifiedWindows ?? {};
@@ -106,24 +138,20 @@ export class ClaudeStreamParser implements StreamParser {
   }
 
   private parseResult(json: any): AgentEvent[] {
-    const events: AgentEvent[] = [
-      {
-        kind: 'usage',
-        usage: {
-          inputTokens: json.usage?.input_tokens,
-          outputTokens: json.usage?.output_tokens,
-          thinkingTokens: json.usage?.output_tokens_details?.thinking_tokens,
-          cacheReadTokens: json.usage?.cache_read_input_tokens,
-          cacheCreationTokens: json.usage?.cache_creation_input_tokens,
-          costUSD: json.total_cost_usd
-        }
-      }
-    ];
+    const events: AgentEvent[] = [{ kind: 'usage', usage: this.addUsage(json) }];
     if (json.is_error) {
       events.push({ kind: 'error', message: json.result || json.errors?.[0] || `Claude terminó con error (${json.subtype ?? 'desconocido'}).` });
     } else if (json.result && !this.hasText) {
       this.hasText = true;
       events.push({ kind: 'text', text: json.result });
+    }
+    if (!json.is_error && this.backgroundTasks.length > 0) {
+      const count = this.backgroundTasks.length;
+      events.push({
+        kind: 'activity',
+        label: `Esperando ${count} tarea${count === 1 ? '' : 's'} en segundo plano: ${this.backgroundTasks.join(', ')}`
+      });
+      return events;
     }
     events.push({ kind: 'turnEnd' });
     return events;

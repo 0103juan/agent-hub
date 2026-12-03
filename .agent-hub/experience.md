@@ -83,3 +83,7 @@ Evidencia: src/webview/components/FloatingPanel.tsx, usado por WorkspacePicker.t
 Señal: un cambio del webview compila bien pero la app de escritorio sigue mostrando lo de antes.
 Lección: AgentHub.exe instalado lee `%LOCALAPPDATA%\Programs\AgentHub\resources\app\dist`, que debe ser un junction al `dist` del repo; `postbuild:webview`/`postbuild:electron` lo rehacen solos tras un `package:win`. Basta compilar y Ctrl+R (cambios de electron/main requieren reabrir); no hace falta copiar nada a mano.
 Evidencia: scripts/link-installed-app.js; `(Get-Item ...\resources\app\dist -Force).LinkType` → Junction.
+
+Señal: Claude dice "espero a que termine X; sigo en cuanto llegue" y el chat queda así, sin el resultado.
+Lección: con `run_in_background`, subagentes o Monitor, `claude -p` emite `result` y luego, al acabar la tarea, `system/task_notification` y otro tramo completo con su propio `result`. El parser no debe cerrar el turno si el último `system/background_tasks_changed` trae `tasks` no vacío; cada `result` trae solo el uso de su tramo, así que se suma.
+Evidencia: src/agents/claude/claude-stream-parser.ts (backgroundTasks, addUsage); test "no cierra el turno mientras haya tareas en segundo plano".
