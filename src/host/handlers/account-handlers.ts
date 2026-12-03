@@ -3,7 +3,21 @@ import { ProviderType } from '../../shared/types';
 import { HubContext } from '../hub-context';
 import { HandlerMap } from './handler-types';
 
-const LOGIN_REFRESH_DELAY_MS = 2000;
+const LOGIN_POLL_INTERVAL_MS = 3000;
+const LOGIN_POLL_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** El login ocurre en una terminal aparte: se revisa la cuenta hasta que quede conectada. */
+function watchLogin(hub: HubContext, provider: ProviderType, accountId?: string): void {
+  const deadline = Date.now() + LOGIN_POLL_TIMEOUT_MS;
+  const tick = async () => {
+    const accounts = await hub.providers.listAccounts(true);
+    hub.post({ type: 'state', patch: { accounts } });
+    const connected = accounts.some((a) => a.provider === provider && a.status === 'connected' && (!accountId || a.id === accountId));
+    if (!connected && Date.now() < deadline) setTimeout(() => void tick(), LOGIN_POLL_INTERVAL_MS);
+    else if (connected) void publishAccountsAndMcps(hub, false);
+  };
+  setTimeout(() => void tick(), LOGIN_POLL_INTERVAL_MS);
+}
 
 /** Se publican por separado: las cuentas no deben esperar a `agy mcp list`. */
 export async function publishAccountsAndMcps(hub: HubContext, forceRefresh = false): Promise<void> {
@@ -20,7 +34,7 @@ export async function addAccount(hub: HubContext, provider: ProviderType, knownL
   });
   if (!label) return;
   hub.providers.get(provider).addAccount(label);
-  setTimeout(() => void publishAccountsAndMcps(hub, true), LOGIN_REFRESH_DELAY_MS);
+  watchLogin(hub, provider);
 }
 
 export function accountHandlers(hub: HubContext): HandlerMap<'refreshAccounts' | 'loginAccount' | 'logoutAccount' | 'addAccount' | 'clearTelemetry' | 'togglePortfolioMcp' | 'syncMcps' | 'checkMcpHealth'> {
@@ -29,7 +43,9 @@ export function accountHandlers(hub: HubContext): HandlerMap<'refreshAccounts' |
 
     loginAccount: async ({ profileId }) => {
       const account = (await hub.providers.listAccounts()).find((candidate) => candidate.id === profileId);
-      if (account) hub.providers.get(account.provider).openLogin(account);
+      if (!account) return;
+      hub.providers.get(account.provider).openLogin(account);
+      watchLogin(hub, account.provider, account.id);
     },
 
     logoutAccount: async ({ profileId }) => {

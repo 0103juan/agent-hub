@@ -27,6 +27,7 @@ import { TelemetryStore } from '../storage/telemetry-store';
 import { runProjectTests } from '../host/test-runner';
 import { isSystemOrAppDir } from '../host/safe-path';
 import { HubServer } from './hub-server';
+import { openSystemTerminal } from './system-terminal';
 
 // Shim global de VS Code para permitir ejecución headless fuera del editor
 if (typeof (globalThis as any).vscode === 'undefined') {
@@ -140,6 +141,7 @@ export function startStandalone(options: StandaloneOptions = {}): Promise<Standa
 
   const openTerminal = (req: TerminalRequest) => {
     console.log(`[Terminal] ${req.name}: ${req.command ?? req.shellPath ?? ''}`);
+    openSystemTerminal(req);
   };
 
   const providers = new ProviderRegistry(
