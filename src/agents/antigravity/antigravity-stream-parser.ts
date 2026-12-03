@@ -88,7 +88,8 @@ export class AntigravityStreamParser implements StreamParser {
       const names = denied.map((d) => d.display_name ?? d.action).join(', ');
       events.push({ kind: 'error', message: `El agente necesitó permisos que no se concedieron: ${names}.` });
     } else if (result.status && result.status !== 'SUCCESS') {
-      events.push({ kind: 'error', message: `Antigravity terminó con estado ${result.status}.` });
+      const detail = typeof result.error === 'string' && result.error.trim() ? `: ${result.error.trim()}` : '.';
+      events.push({ kind: 'error', message: `Antigravity terminó con estado ${result.status}${detail}` });
     }
     events.push({ kind: 'turnEnd' });
     return events;
